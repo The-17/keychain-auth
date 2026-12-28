@@ -34,6 +34,15 @@ fi
 echo "Creating system directories..."
 mkdir -p /etc/keychain-auth
 mkdir -p /var/lib/keychain-auth
+# gnome-keyring (the org.freedesktop.secrets backend) writes its collections
+# under $HOME/.local/share/keyrings and its control socket under $HOME/.cache.
+# When those parent directories are missing it cannot create them itself, the
+# secret-service probe fails at daemon startup, and keychain-auth silently
+# falls back to the encrypted file backend. Create them up front so the system
+# daemon stores secrets in the desktop keyring.
+mkdir -p /var/lib/keychain-auth/.local/share/keyrings
+mkdir -p /var/lib/keychain-auth/.cache
+mkdir -p /var/lib/keychain-auth/.config
 mkdir -p /run/keychain-auth
 mkdir -p /var/log/keychain-auth
 
@@ -46,6 +55,8 @@ chown -R keychain-auth:keychain-auth /var/log/keychain-auth
 # Set permissions
 chmod 755 /etc/keychain-auth
 chmod 700 /var/lib/keychain-auth
+chmod 700 /var/lib/keychain-auth/.local /var/lib/keychain-auth/.local/share /var/lib/keychain-auth/.local/share/keyrings
+chmod 700 /var/lib/keychain-auth/.cache /var/lib/keychain-auth/.config
 chmod 755 /run/keychain-auth
 chmod 700 /var/log/keychain-auth
 
@@ -88,6 +99,13 @@ After=network.target
 Type=simple
 User=keychain-auth
 Group=keychain-auth
+# The system user has no login session, so systemd does not set
+# XDG_RUNTIME_DIR. Without it gnome-keyring-daemon (the org.freedesktop.secrets
+# backend the daemon probes at startup) falls back to $HOME/.cache under
+# /var/lib/keychain-auth, cannot create its socket directory, and the dbus
+# activation stalls before the daemon ever binds its socket. Point it at the
+# RuntimeDirectory so the secret-service probe resolves.
+Environment=XDG_RUNTIME_DIR=/run/keychain-auth
 ExecStart=/usr/local/bin/keychain-auth start
 Restart=always
 RuntimeDirectory=keychain-auth

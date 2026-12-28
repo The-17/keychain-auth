@@ -48,6 +48,8 @@ func New() *LinuxKeychain {
 	if runtime.GOOS == "linux" {
 		needsFileBackend := false
 
+		ensureHeadlessSecretService()
+
 		// Test if keyring actually works
 		testKey := "__keychain_auth_keyring_test__"
 		if err := gokeyring.Set("keychain-auth-test", testKey, "test"); err != nil {
@@ -66,6 +68,45 @@ func New() *LinuxKeychain {
 	}
 
 	return lk
+}
+
+// ensureHeadlessSecretService starts an unlocked gnome-keyring on a private
+// D-Bus session when the daemon has no desktop session of its own (a systemd
+// service or container). Without this, D-Bus activates gnome-keyring with
+// --start, its login collection stays locked, and the first Set fails with a
+// prompt error because there is no display for the SystemPrompter. That failure
+// silently pushed the daemon onto the encrypted file backend.
+//
+// If the process already has a session bus (a desktop login), the desktop's
+// own unlocked keyring is used and this is a no-op.
+func ensureHeadlessSecretService() {
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") != "" {
+		return
+	}
+	keyringBin, err := exec.LookPath("gnome-keyring-daemon")
+	if err != nil {
+		return
+	}
+	// dbus.SessionBus() launches a private session bus and exports
+	// DBUS_SESSION_BUS_ADDRESS so the keyring daemon attaches to it.
+	if _, err := dbus.SessionBus(); err != nil {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".local", "share", "keyrings"), 0700); err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".cache"), 0700); err != nil {
+		return
+	}
+	// An empty password creates or unlocks the login keyring non-interactively.
+	// Stored values are encrypted with keychain.key before reaching the keyring.
+	cmd := exec.Command(keyringBin, "--unlock", "--components=secrets")
+	cmd.Stdin = strings.NewReader("\n")
+	_ = cmd.Run()
 }
 
 // fileStoreDir returns the directory for the encrypted file store.
